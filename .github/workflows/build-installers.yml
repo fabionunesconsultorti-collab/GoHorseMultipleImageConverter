@@ -1,0 +1,135 @@
+name: Build Installers
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  pull_request:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+        
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements.txt
+        pip install pyinstaller Pillow
+        
+    - name: Build with PyInstaller
+      run: |
+        # Usamos o caminho do icone se ele existir (vamos criá-lo depois passo a passo)
+        pyinstaller --noconfirm --onedir --windowed --name "GoHorseConverter" --icon "assets/logo.ico" --collect-all customtkinter "main.py"
+        
+    - name: Create ZIP archive for Windows
+      run: |
+        Compress-Archive -Path "dist\GoHorseConverter\*" -DestinationPath "GoHorseConverter-Windows.zip"
+
+    - name: Upload Windows Asset
+      uses: actions/upload-artifact@v4
+      with:
+        name: windows-build
+        path: GoHorseConverter-Windows.zip
+
+  build-linux-deb:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+        
+    - name: Install system dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y dpkg-dev python3-tk
+        
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements.txt
+        pip install pyinstaller Pillow
+        
+    - name: Build with PyInstaller
+      run: |
+        pyinstaller --noconfirm --onedir --windowed --name "GoHorseConverter" --collect-all customtkinter "main.py"
+        
+    - name: Create DEB Package Directory Structure
+      run: |
+        mkdir -p GoHorseConverter-linux-amd64/DEBIAN
+        mkdir -p GoHorseConverter-linux-amd64/opt/GoHorseConverter
+        mkdir -p GoHorseConverter-linux-amd64/usr/share/applications
+        mkdir -p GoHorseConverter-linux-amd64/usr/share/icons/hicolor/256x256/apps
+        mkdir -p GoHorseConverter-linux-amd64/usr/bin
+        
+        # Mudar os binários gerados pelo pyinstaller
+        cp -r dist/GoHorseConverter/* GoHorseConverter-linux-amd64/opt/GoHorseConverter/
+        
+        # Copiar imagem do icone do aplicativo
+        if [ -f "assets/logo.png" ]; then
+          cp assets/logo.png GoHorseConverter-linux-amd64/usr/share/icons/hicolor/256x256/apps/gohorse.png
+        fi
+        
+        # Criar symlink para binário e arquivo de desktop
+        ln -s /opt/GoHorseConverter/GoHorseConverter GoHorseConverter-linux-amd64/usr/bin/gohorseconverter
+        
+        echo "[Desktop Entry]" > GoHorseConverter-linux-amd64/usr/share/applications/gohorse.desktop
+        echo "Name=GoHorse Converter" >> GoHorseConverter-linux-amd64/usr/share/applications/gohorse.desktop
+        echo "Comment=Batch Multiple Image Converter" >> GoHorseConverter-linux-amd64/usr/share/applications/gohorse.desktop
+        echo "Exec=/usr/bin/gohorseconverter" >> GoHorseConverter-linux-amd64/usr/share/applications/gohorse.desktop
+        echo "Icon=gohorse" >> GoHorseConverter-linux-amd64/usr/share/applications/gohorse.desktop
+        echo "Terminal=false" >> GoHorseConverter-linux-amd64/usr/share/applications/gohorse.desktop
+        echo "Type=Application" >> GoHorseConverter-linux-amd64/usr/share/applications/gohorse.desktop
+        echo "Categories=Utility;Graphics;" >> GoHorseConverter-linux-amd64/usr/share/applications/gohorse.desktop
+        
+        SIZE=$(du -s GoHorseConverter-linux-amd64/opt/GoHorseConverter | awk '{print $1}')
+        echo "Package: gohorseconverter" > GoHorseConverter-linux-amd64/DEBIAN/control
+        echo "Version: 1.0.0" >> GoHorseConverter-linux-amd64/DEBIAN/control
+        echo "Architecture: amd64" >> GoHorseConverter-linux-amd64/DEBIAN/control
+        echo "Maintainer: Fabio Nunes" >> GoHorseConverter-linux-amd64/DEBIAN/control
+        echo "Installed-Size: ${SIZE}" >> GoHorseConverter-linux-amd64/DEBIAN/control
+        echo "Description: Ferramenta grafica para conversao de lotes de imagens usando GoHorse" >> GoHorseConverter-linux-amd64/DEBIAN/control
+        
+        chmod 755 GoHorseConverter-linux-amd64/DEBIAN/control
+        
+    - name: Build DEB
+      run: |
+        dpkg-deb --build GoHorseConverter-linux-amd64
+        mv GoHorseConverter-linux-amd64.deb GoHorseConverter-Linux-amd64.deb
+
+    - name: Upload Linux Asset
+      uses: actions/upload-artifact@v4
+      with:
+        name: linux-deb
+        path: GoHorseConverter-Linux-amd64.deb
+
+  release:
+    needs: [build-windows, build-linux-deb]
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        
+      - name: Create Release
+        uses: softprops/action-gh-release@v1
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Versão 1.0.${{ github.run_number }}
+          draft: false
+          prerelease: false
+          files: |
+            windows-build/GoHorseConverter-Windows.zip
+            linux-deb/GoHorseConverter-Linux-amd64.deb
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
